@@ -50,7 +50,7 @@
 // Double Pulse parameters (default values)
 // Note: Pulse High min 0.025μs, Pulse Low min 0.125μs (25ns resolution) - testing mode
 static float pulse1_high = 5.0f;      // 5μs (minimum 0.025μs)
-static float pulse1_low = 1.0f;       // 1μs (minimum 0.125μs)
+static float pulse1_low = 2.0f;       // 2μs (minimum 0.125μs)
 static float pulse2_high = 3.0f;      // 3μs (minimum 0.025μs)
 static float pulse2_low = 10000.0f;   // 10000μs (minimum 0.125μs)
 // 在 pulse2_low 下面添加
@@ -216,8 +216,9 @@ static esp_err_t get_handler(httpd_req_t *req) {
         ".form-group input[type='submit']:hover,button:hover{background:#0056b3;}"
         "button.reset{background:#dc3545;margin-top:20px;}"
         "button.reset:hover{background:#c82333;}"
-        ".radio-group{display:flex;flex-direction:column;gap:12px;margin:10px 0;}"
-        ".radio-group label{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:1rem;}"
+        ".radio-group{display:flex;flex-direction:column;gap:8px;margin:10px 0;}"
+        ".radio-group label{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:1rem;margin:0;padding:0;}"
+        ".radio-group label input[type=\"radio\"]{margin:0 !important;padding:0 !important;width:16px;height:16px;flex-shrink:0;}"
         ".message{position:fixed;top:50%%;left:50%%;transform:translate(-50%%,-50%%);z-index:1000;min-width:280px;max-width:90%%;padding:16px 24px;border-radius:12px;text-align:center;font-weight:bold;box-shadow:0 4px 20px rgba(0,0,0,0.3);display:none;}"
         ".success{background:#d4edda;color:#155724;border:1px solid #c3e6cb;}"
         ".error{background:#f8d7da;color:#721c24;border:1px solid #f5c6cb;}"
@@ -273,14 +274,14 @@ static esp_err_t get_handler(httpd_req_t *req) {
         "<div class='container'>"
         "<h2>Double Pulse Test</h2>"
         "<p class='note'>High Precision Mode: Pulse High min 0.025μs, Pulse Low min 0.125μs (25ns resolution)<br>"
-        "Testing mode - All values used exactly as entered</p>"
+        "1、选择单脉冲或双脉冲模式；2、输入脉宽；3、Save（有自动保存功能，也可以手动Save）；4、Trigger按钮发波；5、发波后使用Reset按钮，才可以再次发波</p>"
         "<div id='message' class='message'></div>"
         "<form>"
         "<div class='form-group'>"
-        "<label>Pulse Mode:</label>"
+        "<label>模式选择:</label>"
         "<div class='radio-group'>"
-        "<label><input type='radio' name='pulse_mode' value='single' id='single'>Single Pulse</label>"
-        "<label><input type='radio' name='pulse_mode' value='double' id='double' checked>Double Pulse</label>"
+        "<label><input type='radio' name='pulse_mode' value='single' id='single'>单脉冲</label>"
+        "<label><input type='radio' name='pulse_mode' value='double' id='double' checked>双脉冲</label>"
         "</div></div>"
         "<div class='form-group'><label>Pulse 1 High (μs):</label>"
         "<input type='number' name='p1h' value='%.1f' step='0.025' min='0.025' max='65535'></div>"
@@ -291,10 +292,10 @@ static esp_err_t get_handler(httpd_req_t *req) {
         "<div class='form-group pulse2'><label>Pulse 2 Low (μs):</label>"
         "<input type='number' name='p2l' value='%.1f' step='0.025' min='0.125' max='65535'></div>"
         "<div class='form-group'><button type='button' onclick='autoSave()'>Save Changes</button></div>"
-        "<button type='button' class='reset' onclick='resetPulse()'>Reset System</button>"
+        "<button type='button' class='reset' onclick='resetPulse()'>Reset Trigger</button>"
         "</form>"
         "<form onsubmit='triggerDPT(event)' style='margin-top:30px;'>"
-        "<div class='form-group'><input type='submit' value='Trigger DPT'></div>"
+        "<div class='form-group'><input type='submit' value='Trigger Pulse'></div>"
         "</form>"
         "<div style='text-align:center;margin-top:30px;font-size:0.9rem;color:#666;'>Modified By LXZ</div>"
         "</div>"

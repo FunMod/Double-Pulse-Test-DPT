@@ -53,9 +53,12 @@ static float pulse1_high = 5.0f;      // 5μs (minimum 0.025μs)
 static float pulse1_low = 1.0f;       // 1μs (minimum 0.125μs)
 static float pulse2_high = 3.0f;      // 3μs (minimum 0.025μs)
 static float pulse2_low = 10000.0f;   // 10000μs (minimum 0.125μs)
-
+// 在 pulse2_low 下面添加
+static char current_pulse_mode[10] = "double";  // 默认双脉冲
+static bool reset_flag = true; // 复位标志位，初始值为true（表示准备好发波）
 // Function declarations
 void send_double_pulse(void);
+void send_single_pulse(void);
 static void setup_rmt(void);
 
 // ---------------------- Button Interrupt ----------------------
@@ -76,13 +79,49 @@ static void IRAM_ATTR button_isr_handler(void *arg) {
 // ---------------------- Task: Handle Button Events ----------------------
 void button_event_task(void *arg) {
     uint32_t io_num;
+    int ignore_count = 1;  // ★ 新增：忽略前1个事件（上电假触发）
+
+    // ★ 任务启动后延时2秒（彻底避开上电瞬态）
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    ESP_LOGI(TAG, "Boot stabilization delay complete");
+
+    // ★ 清空队列（清除任何残留）
+    xQueueReset(button_evt_queue);
+    ESP_LOGI(TAG, "Button event queue reset");
+
+    // ★ 现在启用中断
+    gpio_intr_enable(BUTTON_GPIO);
+    ESP_LOGI(TAG, "Button interrupt now enabled");
+
     while (1) {
         if (xQueueReceive(button_evt_queue, &io_num, portMAX_DELAY)) {
-            ESP_LOGI(TAG, "Button pressed! Triggering DPT...");
-            vTaskDelay(pdMS_TO_TICKS(1000));  // Wait 1 second
-            send_double_pulse();
-            vTaskDelay(pdMS_TO_TICKS(200));  // Prevent bouncing
-            gpio_intr_enable(io_num);  // Re-enable interrupt
+            if (ignore_count > 0) {
+                ESP_LOGW(TAG, "Ignoring potential boot fake button event (%d left)", ignore_count);
+                ignore_count--;
+                vTaskDelay(pdMS_TO_TICKS(200));
+                gpio_intr_enable(io_num);
+                continue;
+            }
+
+            ESP_LOGI(TAG, "Valid button press detected! Triggering DPT...");
+
+            // 移除或缩短原1秒延迟（太长用户体验差）
+            // vTaskDelay(pdMS_TO_TICKS(200));  // 可选短防误触
+
+            if (reset_flag) {
+                ESP_LOGI(TAG, "Triggering in mode: %s", current_pulse_mode);
+                if (strcmp(current_pulse_mode, "single") == 0) {
+                    send_single_pulse();
+                } else {
+                    send_double_pulse();
+                }
+                reset_flag = false;
+            } else {
+                ESP_LOGW(TAG, "Button pressed but system locked. Need reset first.");
+            }
+
+            vTaskDelay(pdMS_TO_TICKS(200));  // 防抖
+            gpio_intr_enable(io_num);
         }
     }
 }
@@ -141,167 +180,127 @@ void wifi_init_softap(void) {
 //     httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
 //     return ESP_OK;
 // }
-
+// 新增复位功能处理器
+static esp_err_t reset_handler(httpd_req_t *req) {
+    reset_flag = true;
+    rmt_tx_stop(RMT_TX_CHANNEL_P);
+    rmt_tx_stop(RMT_TX_CHANNEL_N);
+    ESP_LOGI(TAG, "System reset complete and RMT stopped.");
+    httpd_resp_send(req, "System Reset Complete!", HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
+}
 static esp_err_t get_handler(httpd_req_t *req) {
-    char response[4096];  // Increase buffer to 4096 bytes
-    int len = snprintf(response, sizeof(response),
+    const size_t buf_size = 24576;
+    char *response = (char *)malloc(buf_size);
+    if (response == NULL) {
+        ESP_LOGE(TAG, "Failed to allocate memory for HTML response");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+        return ESP_FAIL;
+    }
+
+    int len = snprintf(response, buf_size,
         "<!DOCTYPE html>"
         "<html lang='en'>"
         "<head>"
         "<meta charset='UTF-8'>"
-        "<meta name='viewport' content='width=device-width, initial-scale=1.0'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1.0'>"
         "<title>Double Pulse Test</title>"
         "<style>"
-        "  body {"
-        "    font-family: Arial, sans-serif;"
-        "    margin: 0;"
-        "    padding: 20px;"
-        "    background-color: #f4f4f4;"
-        "  }"
-        "  .container {"
-        "    max-width: 400px;"
-        "    margin: 0 auto;"
-        "    background: #fff;"
-        "    padding: 20px;"
-        "    border-radius: 8px;"
-        "    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);"
-        "  }"
-        "  h2 {"
-        "    text-align: center;"
-        "    color: #333;"
-        "  }"
-        "  .form-group {"
-        "    margin-bottom: 15px;"
-        "  }"
-        "  .form-group label {"
-        "    display: block;"
-        "    margin-bottom: 5px;"
-        "    font-weight: bold;"
-        "  }"
-        "  .form-group input {"
-        "    width: 100%%;"
-        "    padding: 8px;"
-        "    box-sizing: border-box;"
-        "    border: 1px solid #ccc;"
-        "    border-radius: 4px;"
-        "  }"
-        "  .form-group input[type='submit'] {"
-        "    background-color: #007bff;"
-        "    color: white;"
-        "    border: none;"
-        "    cursor: pointer;"
-        "  }"
-        "  .form-group input[type='submit']:hover {"
-        "    background-color: #0056b3;"
-        "  }"
-        "  .message {"
-        "    margin-top: 20px;"
-        "    padding: 10px;"
-        "    background-color: #d4edda;"
-        "    color: #155724;"
-        "    border: 1px solid #c3e6cb;"
-        "    border-radius: 4px;"
-        "    display: none;"
-        "  }"
-        "  .error {"
-        "    background-color: #f8d7da;"
-        "    color: #721c24;"
-        "    border: 1px solid #f5c6cb;"
-        "  }"
+        "body{font-family:Arial,sans-serif;margin:0;padding:20px;background:#f0f0f0;min-height:100vh;box-sizing:border-box;}"
+        ".container{max-width:90vw;width:400px;margin:0 auto;background:#fff;padding:24px;border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,0.15);}"
+        "h2{text-align:center;margin-bottom:24px;color:#333;}"
+        ".form-group{margin-bottom:20px;}"
+        ".form-group label{display:block;margin-bottom:8px;font-weight:bold;color:#444;font-size:1rem;}"
+        ".form-group input,.form-group select{width:100%%;padding:12px;font-size:1rem;border:1px solid #ccc;border-radius:8px;box-sizing:border-box;}"
+        ".form-group input[type='submit'],button{padding:14px;font-size:1.1rem;background:#007bff;color:white;border:none;border-radius:8px;cursor:pointer;margin-top:10px;}"
+        ".form-group input[type='submit']:hover,button:hover{background:#0056b3;}"
+        "button.reset{background:#dc3545;margin-top:20px;}"
+        "button.reset:hover{background:#c82333;}"
+        ".radio-group{display:flex;gap:20px;margin:10px 0;flex-wrap:wrap;}"
+        ".message{margin:20px 0;padding:12px;border-radius:8px;text-align:center;font-weight:bold;display:none;}"
+        ".success{background:#d4edda;color:#155724;border:1px solid #c3e6cb;}"
+        ".error{background:#f8d7da;color:#721c24;border:1px solid #f5c6cb;}"
+        ".note{font-size:0.85rem;color:#666;text-align:center;margin:20px 0;}"
+        "@media (max-width:480px){"
+        ".container{padding:20px;}"
+        "h2{font-size:1.4rem;}"
+        "}"
         "</style>"
         "<script>"
-        "  async function submitForm(event) {"
-        "    event.preventDefault();"  // 阻止表单默认提交行为
-        "    const form = event.target;"
-        "    const formData = new FormData(form);"
-        "    const response = await fetch('/set', {"
-        "      method: 'POST',"
-        "      body: new URLSearchParams(formData)"
-        "    });"
-        "    const message = document.getElementById('message');"
-        "    if (response.ok) {"
-        "      message.textContent = 'Parameters set successfully!';"
-        "      message.className = 'message';"
-        "      message.style.display = 'block';"
-        "      setTimeout(() => {"
-        "        message.style.display = 'none';"
-        "      }, 3000);"  // 3秒后隐藏提示
-        "    } else {"
-        "      message.textContent = 'Failed to set parameters!';"
-        "      message.className = 'message error';"
-        "      message.style.display = 'block';"
-        "    }"
-        "  }"
-        "  async function triggerDPT(event) {"
-        "    event.preventDefault();"  // 阻止表单默认提交行为
-        "    const response = await fetch('/trigger', {"
-        "      method: 'GET'"
-        "    });"
-        "    const message = document.getElementById('message');"
-        "    if (response.ok) {"
-        "      message.textContent = 'DPT triggered successfully!';"
-        "      message.className = 'message';"
-        "      message.style.display = 'block';"
-        "      setTimeout(() => {"
-        "        message.style.display = 'none';"
-        "      }, 3000);"  // 3秒后隐藏提示
-        "    } else {"
-        "      message.textContent = 'Failed to trigger DPT!';"
-        "      message.className = 'message error';"
-        "      message.style.display = 'block';"
-        "    }"
-        "  }"
+        "function updatePulse2Visibility(){"
+        "const mode=document.querySelector('input[name=\"pulse_mode\"]:checked').value;"
+        "document.querySelectorAll('.pulse2').forEach(el=>el.style.display=mode==='double'?'block':'none');"
+        "}"
+        "async function submitForm(e){e.preventDefault();"
+        "const f=e.target;const d=new FormData(f);"
+        "const r=await fetch('/set',{method:'POST',body:new URLSearchParams(d)});"
+        "const m=document.getElementById('message');const t=await r.text();"
+        "m.textContent=r.ok?'Parameters set successfully!':(t||'Failed to set parameters!');"
+        "m.className=r.ok?'message success':'message error';"
+        "m.style.display='block';setTimeout(()=>m.style.display='none',4000);"
+        "updatePulse2Visibility();}"
+        "async function triggerDPT(e){e.preventDefault();"
+        "const r=await fetch('/trigger',{method:'GET'});"
+        "const m=document.getElementById('message');const t=await r.text();"
+        "m.textContent=r.ok?'DPT triggered successfully!':(t||'Failed to trigger DPT!');"
+        "m.className=r.ok?'message success':'message error';"
+        "m.style.display='block';setTimeout(()=>m.style.display='none',4000);}"
+        "async function resetPulse(){"
+        "const r=await fetch('/reset',{method:'POST'});"
+        "const m=document.getElementById('message');const t=await r.text();"
+        "m.textContent=r.ok?'System reset successfully!':(t||'Reset failed!');"
+        "m.className=r.ok?'message success':'message error';"
+        "m.style.display='block';setTimeout(()=>m.style.display='none',4000);}"
+        "document.addEventListener('DOMContentLoaded',()=>{"
+        "document.querySelectorAll('input[name=\"pulse_mode\"]').forEach(r=>r.addEventListener('change',updatePulse2Visibility));"
+        "updatePulse2Visibility();"
+        "});"
         "</script>"
         "</head>"
         "<body>"
         "<div class='container'>"
         "<h2>Double Pulse Test</h2>"
-        "<p style='text-align: center; color: #666; font-size: 12px; margin-bottom: 20px;'>"
-        "High Precision Mode: Pulse High min 0.025μs, Pulse Low min 0.125μs (25ns resolution)<br>"
-        "Note: Testing mode - All values will be used exactly as entered"
-        "</p>"
+        "<p class='note'>High Precision Mode: Pulse High min 0.025μs, Pulse Low min 0.125μs (25ns resolution)<br>"
+        "Testing mode - All values used exactly as entered</p>"
         "<div id='message' class='message'></div>"
         "<form onsubmit='submitForm(event)'>"
         "<div class='form-group'>"
-        "<label for='p1h'>Pulse 1 High (μs):</label>"
-        "<input type='number' id='p1h' name='p1h' value='%.1f' step='0.025' min='0.025' max='65535'>"
-        "</div>"
-        "<div class='form-group'>"
-        "<label for='p1l'>Pulse 1 Low (μs):</label>"
-        "<input type='number' id='p1l' name='p1l' value='%.1f' step='0.025' min='0.125' max='65535'>"
-        "</div>"
-        "<div class='form-group'>"
-        "<label for='p2h'>Pulse 2 High (μs):</label>"
-        "<input type='number' id='p2h' name='p2h' value='%.1f' step='0.025' min='0.025' max='65535'>"
-        "</div>"
-        "<div class='form-group'>"
-        "<label for='p2l'>Pulse 2 Low (μs):</label>"
-        "<input type='number' id='p2l' name='p2l' value='%.1f' step='0.025' min='0.125' max='65535'>"
-        "</div>"
-        "<div class='form-group'>"
-        "<input type='submit' value='Set'>"
-        "</div>"
+        "<label>Pulse Mode:</label>"
+        "<div class='radio-group'>"
+        "<input type='radio' name='pulse_mode' value='single' id='single'><label for='single'>Single Pulse</label>"
+        "<input type='radio' name='pulse_mode' value='double' id='double' checked><label for='double'>Double Pulse</label>"
+        "</div></div>"
+        "<div class='form-group'><label>Pulse 1 High (μs):</label>"
+        "<input type='number' name='p1h' value='%.1f' step='0.025' min='0.025' max='65535'></div>"
+        "<div class='form-group'><label>Pulse 1 Low (μs):</label>"
+        "<input type='number' name='p1l' value='%.1f' step='0.025' min='0.125' max='65535'></div>"
+        "<div class='form-group pulse2'><label>Pulse 2 High (μs):</label>"
+        "<input type='number' name='p2h' value='%.1f' step='0.025' min='0.025' max='65535'></div>"
+        "<div class='form-group pulse2'><label>Pulse 2 Low (μs):</label>"
+        "<input type='number' name='p2l' value='%.1f' step='0.025' min='0.125' max='65535'></div>"
+        "<div class='form-group'><input type='submit' value='Set Parameters'></div>"
+        "<button type='button' class='reset' onclick='resetPulse()'>Reset System</button>"
         "</form>"
-        "<form onsubmit='triggerDPT(event)'>"
-        "<div class='form-group'>"
-        "<input type='submit' value='Trigger DPT'>"
-        "</div>"
-        "<div>Designed by Yang</div>"
+        "<form onsubmit='triggerDPT(event)' style='margin-top:30px;'>"
+        "<div class='form-group'><input type='submit' value='Trigger DPT'></div>"
         "</form>"
+        "<div style='text-align:center;margin-top:30px;font-size:0.9rem;color:#666;'>Modified by lxz</div>"
         "</div>"
         "</body>"
         "</html>",
         pulse1_high, pulse1_low, pulse2_high, pulse2_low
     );
 
-    // Check if `snprintf()` exceeds buffer
-    if (len < 0 || len >= sizeof(response)) {
-        ESP_LOGE(TAG, "Response buffer overflow! Length required: %d, Buffer size: %d", len, sizeof(response));
+    if (len < 0 || (size_t)len >= buf_size) {
+        ESP_LOGE(TAG, "HTML response too long! Needed %d bytes", len);
+        free(response);
         httpd_resp_send(req, "Error: Response too long!", HTTPD_RESP_USE_STRLEN);
         return ESP_FAIL;
     }
-    httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
-    return ESP_OK;
+
+    esp_err_t ret = httpd_resp_send(req, response, len);
+    free(response);
+    return ret;
 }
 
 static esp_err_t set_params_handler(httpd_req_t *req) {
@@ -349,17 +348,42 @@ static esp_err_t set_params_handler(httpd_req_t *req) {
             ESP_LOGW(TAG, "Invalid p2l value: %f (must be 0.125-65535)", temp_val);
         }
     }
-
+    // 在最后一个参数解析后添加
+    char mode_val[10] = "double";  // 默认 double
+    if (httpd_query_key_value(content, "pulse_mode", mode_val, sizeof(mode_val)) == ESP_OK) {
+        if (strcmp(mode_val, "single") == 0 || strcmp(mode_val, "double") == 0) {
+            strcpy(current_pulse_mode, mode_val);
+            ESP_LOGI(TAG, "Pulse mode set to: %s", current_pulse_mode);
+        } else {
+            ESP_LOGW(TAG, "Invalid pulse_mode: %s, using default double", mode_val);
+        }
+    }
     ESP_LOGI(TAG, "Updated parameters: p1h=%.1f, p1l=%.1f, p2h=%.1f, p2l=%.1f", 
          pulse1_high, pulse1_low, pulse2_high, pulse2_low);
     httpd_resp_send(req, "Parameters Set!", HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
 
+// 修改触发发波的HTTP处理器
 static esp_err_t trigger_handler(httpd_req_t *req) {
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    send_double_pulse();
-    httpd_resp_send(req, "Triggered!", HTTPD_RESP_USE_STRLEN);
+    // 检查复位标志
+    if (!reset_flag) {
+        ESP_LOGW(TAG, "Cannot trigger pulse. Reset is required.");
+        // 使用错误状态码，让前端识别为失败
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "ERROR: System is locked. Please reset before the next trigger.");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    // 根据保存的模式选择发波
+    ESP_LOGI(TAG, "Triggering pulse in mode: %s", current_pulse_mode);
+    if (strcmp(current_pulse_mode, "single") == 0) {
+        send_single_pulse();
+    } else {
+        send_double_pulse();
+    }
+
+    reset_flag = false;  // 锁定，需要复位
+    httpd_resp_send(req, "Pulse Triggered Successfully! Please reset before triggering again.", HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
 
@@ -377,17 +401,25 @@ httpd_uri_t uri_favicon = {
 httpd_uri_t uri_get = { .uri = "/", .method = HTTP_GET, .handler = get_handler };
 httpd_uri_t uri_set = { .uri = "/set", .method = HTTP_POST, .handler = set_params_handler };
 httpd_uri_t uri_trigger = { .uri = "/trigger", .method = HTTP_GET, .handler = trigger_handler };
+httpd_uri_t uri_reset = {
+    .uri = "/reset",       // 定义 REST API 路由
+    .method = HTTP_POST,   // 指定 HTTP 方法为 POST
+    .handler = reset_handler,
+    .user_ctx = NULL
+};
 
 httpd_handle_t start_webserver(void) {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.max_uri_handlers = 12;   // Maximum number of URI handlers
-    config.stack_size = 10240;      // Task stack size
+    config.stack_size = 16384;      // Task stack size
     httpd_handle_t server = NULL;
     if (httpd_start(&server, &config) == ESP_OK) {
         httpd_register_uri_handler(server, &uri_get);
         httpd_register_uri_handler(server, &uri_set);
         httpd_register_uri_handler(server, &uri_trigger);
         httpd_register_uri_handler(server, &uri_favicon);
+        // 注册复位功能路由
+        httpd_register_uri_handler(server, &uri_reset);
     }
     return server;
 }
@@ -431,7 +463,15 @@ static void setup_rmt(void) {
     // Install RMT driver
     ESP_ERROR_CHECK(rmt_driver_install(RMT_TX_CHANNEL_P, 0, 0));
     ESP_ERROR_CHECK(rmt_driver_install(RMT_TX_CHANNEL_N, 0, 0));
+    // ★ 强制停止 + idle（防止任何意外输出）
+    rmt_tx_stop(RMT_TX_CHANNEL_P);
+    rmt_tx_stop(RMT_TX_CHANNEL_N);
+    rmt_set_idle_level(RMT_TX_CHANNEL_P, true, RMT_IDLE_LEVEL_LOW);
+    rmt_set_idle_level(RMT_TX_CHANNEL_N, true, RMT_IDLE_LEVEL_HIGH);
 
+    vTaskDelay(pdMS_TO_TICKS(50));  // 小延时稳定
+
+    ESP_LOGI(TAG, "RMT initialized to safe idle state");
     ESP_LOGI(TAG, "RMT TX channels configured successfully");
 }
 
@@ -530,26 +570,57 @@ void send_double_pulse(void) {
 
     ESP_LOGI(TAG, "Complementary double pulse sent successfully");
 }
+// 添加单脉冲功能
+void send_single_pulse(void) {
+    uint32_t p1h = (uint32_t)(pulse1_high * 80.0f + 0.5f);
+    uint32_t p1l = (uint32_t)(pulse1_low * 80.0f + 0.5f);
+
+    const uint32_t MIN_TICKS_HIGH = 2;
+    if (p1h < MIN_TICKS_HIGH) p1h = MIN_TICKS_HIGH;
+    if (p1h > 65535) p1h = 65535;
+    if (p1l > 65535) p1l = 65535;
+
+    ESP_LOGI(TAG, "Single Pulse: p1h=%.1fμs->%lu ticks, p1l=%.1fμs->%lu ticks",
+             pulse1_high, p1h, pulse1_low, p1l);
+
+    rmt_item32_t items_p[] = {
+        { .duration0 = p1h, .level0 = 1, .duration1 = p1l, .level1 = 0 }
+    };
+    rmt_item32_t items_n[] = {
+        { .duration0 = p1h, .level0 = 0, .duration1 = p1l, .level1 = 1 }
+    };
+
+    rmt_tx_stop(RMT_TX_CHANNEL_P);
+    rmt_tx_stop(RMT_TX_CHANNEL_N);
+    vTaskDelay(pdMS_TO_TICKS(10));
+
+    ESP_ERROR_CHECK(rmt_write_items(RMT_TX_CHANNEL_P, items_p, 1, true));
+    ESP_ERROR_CHECK(rmt_write_items(RMT_TX_CHANNEL_N, items_n, 1, true));
+
+    rmt_wait_tx_done(RMT_TX_CHANNEL_P, portMAX_DELAY);
+    rmt_wait_tx_done(RMT_TX_CHANNEL_N, portMAX_DELAY);
+
+    ESP_LOGI(TAG, "Single pulse sent successfully.");
+}
 // ---------------------- Button Interrupt Configuration ----------------------
 void setup_button_interrupt(void)
 {
     gpio_config_t io_conf;
     memset(&io_conf, 0, sizeof(io_conf));
-    io_conf.intr_type = GPIO_INTR_NEGEDGE;      // Falling edge trigger
+    io_conf.intr_type = GPIO_INTR_NEGEDGE;
     io_conf.mode = GPIO_MODE_INPUT;
     io_conf.pin_bit_mask = (1ULL << BUTTON_GPIO);
     io_conf.pull_up_en = GPIO_PULLUP_ENABLE;
     io_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
     gpio_config(&io_conf);
 
-    // Create queue for passing button interrupt events
+    gpio_intr_disable(BUTTON_GPIO);  // 初始禁用
+
     button_evt_queue = xQueueCreate(10, sizeof(uint32_t));
-    // Install GPIO interrupt service
     gpio_install_isr_service(0);
-    // Add interrupt handler for GPIO0
     gpio_isr_handler_add(BUTTON_GPIO, button_isr_handler, (void *)BUTTON_GPIO);
 
-    ESP_LOGI(TAG, "Button configured on GPIO%d (interrupt mode)", BUTTON_GPIO);
+    ESP_LOGI(TAG, "Button interrupt configured (initially disabled)");
 }
 
 // ---------------------- Main Task ----------------------

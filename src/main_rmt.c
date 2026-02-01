@@ -263,7 +263,20 @@ static esp_err_t get_handler(httpd_req_t *req) {
         "m.textContent=r.ok?'System reset successfully!':(t||'Reset failed!');"
         "m.className=r.ok?'message success':'message error';"
         "m.style.display='block';setTimeout(()=>m.style.display='none',4000);}"
-        "document.addEventListener('DOMContentLoaded',()=>{"
+        "document.addEventListener('DOMContentLoaded',async()=>{"
+        "try{"
+        "const r=await fetch('/get_config');"
+        "if(r.ok){"
+        "const config=await r.json();"
+        "document.querySelector('input[name=\"p1h\"]').value=config.p1h.toFixed(1);"
+        "document.querySelector('input[name=\"p1l\"]').value=config.p1l.toFixed(1);"
+        "document.querySelector('input[name=\"p2h\"]').value=config.p2h.toFixed(1);"
+        "document.querySelector('input[name=\"p2l\"]').value=config.p2l.toFixed(1);"
+        "document.querySelector(`input[name=\"pulse_mode\"][value=\"${config.mode}\"]`).checked=true;"
+        "updatePulse2Visibility();"
+        "showMessage('Loaded current config','success');"
+        "}else{showMessage('Failed to load config','error');}"
+        "}catch(e){showMessage('Network error loading config','error');}"
         "document.querySelectorAll('input[name=\"pulse_mode\"]').forEach(r=>r.addEventListener('change',updatePulse2Visibility));"
         "document.querySelectorAll('input[type=\"number\"]').forEach(i=>i.addEventListener('blur',()=>debounceSave(autoSave)));"
         "updatePulse2Visibility();"
@@ -399,7 +412,23 @@ static esp_err_t trigger_handler(httpd_req_t *req) {
     httpd_resp_send(req, "Pulse Triggered Successfully! Please reset before triggering again.", HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
+//新增 get_config_handler 函数（后端返回 JSON）
+static esp_err_t get_config_handler(httpd_req_t *req) {
+    char response[256];
+    int len = snprintf(response, sizeof(response),
+        "{\"mode\":\"%s\",\"p1h\":%.1f,\"p1l\":%.1f,\"p2h\":%.1f,\"p2l\":%.1f}",
+        current_pulse_mode, pulse1_high, pulse1_low, pulse2_high, pulse2_low
+    );
 
+    if (len < 0 || len >= sizeof(response)) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Response too long");
+        return ESP_FAIL;
+    }
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, response, len);
+    return ESP_OK;
+}
 static esp_err_t favicon_handler(httpd_req_t *req) {
     httpd_resp_send_404(req);
     return ESP_OK;
@@ -410,7 +439,12 @@ httpd_uri_t uri_favicon = {
     .method = HTTP_GET,
     .handler = favicon_handler
 };
-
+httpd_uri_t uri_get_config = {
+    .uri = "/get_config",
+    .method = HTTP_GET,
+    .handler = get_config_handler,
+    .user_ctx = NULL
+};
 httpd_uri_t uri_get = { .uri = "/", .method = HTTP_GET, .handler = get_handler };
 httpd_uri_t uri_set = { .uri = "/set", .method = HTTP_POST, .handler = set_params_handler };
 httpd_uri_t uri_trigger = { .uri = "/trigger", .method = HTTP_GET, .handler = trigger_handler };
@@ -433,6 +467,8 @@ httpd_handle_t start_webserver(void) {
         httpd_register_uri_handler(server, &uri_favicon);
         // 注册复位功能路由
         httpd_register_uri_handler(server, &uri_reset);
+        // ★ 新增 让服务器支持 GET /get_config 请求
+        httpd_register_uri_handler(server, &uri_get_config);
     }
     return server;
 }
